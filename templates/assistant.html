@@ -1,0 +1,232 @@
+{% extends "base.html" %}
+{% block title %}数据问答{% endblock %}
+{% block content %}
+<style>
+  .chat-log { background: #fff; border: 1px solid var(--border); border-radius: 10px;
+              padding: 12px; min-height: 260px; max-height: 520px; overflow: auto; }
+  .msg { display: flex; margin: 10px 0; }
+  .msg.user { justify-content: flex-end; }
+  .bubble { max-width: 80%; padding: 8px 12px; border-radius: 10px; line-height: 1.6;
+            word-break: break-word; }
+  .msg.user .bubble { background: var(--accent); color: #fff; white-space: pre-wrap; }
+  .msg.assistant .bubble { background: #f0f2f7; color: #1f2430; }
+  .msg.assistant .bubble p { margin: 6px 0; }
+  .msg.assistant .bubble h1, .msg.assistant .bubble h2, .msg.assistant .bubble h3 {
+    margin: 10px 0 6px; font-size: 1.08em; }
+  .msg.assistant .bubble ul, .msg.assistant .bubble ol { margin: 6px 0 6px 20px; padding: 0; }
+  .msg.assistant .bubble li { margin: 3px 0; }
+  .msg.assistant .bubble table { border-collapse: collapse; width: 100%; margin: 8px 0;
+                                 font-size: 13px; }
+  .msg.assistant .bubble th, .msg.assistant .bubble td {
+    border: 1px solid var(--border); padding: 5px 8px; text-align: left; }
+  .msg.assistant .bubble th { background: #f5f7fb; }
+  .msg.assistant .bubble code { background: #e6eaf2; padding: 1px 4px; border-radius: 4px;
+                                font-size: 12px; }
+  .msg.assistant .bubble pre { background: #1f2430; color: #f8fafc; padding: 10px;
+                               border-radius: 8px; overflow-x: auto; }
+  .msg.assistant .bubble pre code { background: transparent; color: inherit; padding: 0; }
+  .msg.assistant .bubble blockquote { margin: 8px 0; padding: 4px 10px;
+                                      border-left: 3px solid var(--border); color: var(--muted); }
+  .msg.assistant .bubble a { color: var(--accent); }
+  .msg.assistant .bubble hr { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
+  .table-wrap { overflow-x: auto; }
+  .chat-form { display: flex; gap: 10px; margin-top: 12px; }
+  .chat-form textarea { flex: 1; padding: 8px 10px; border: 1px solid var(--border);
+                        border-radius: 8px; font-family: inherit; resize: vertical; }
+  .chat-form button { padding: 0 22px; border: 0; border-radius: 8px; background: var(--accent);
+                      color: #fff; cursor: pointer; }
+  .chat-form button:disabled { opacity: .6; cursor: default; }
+  .chat-form button.clear { background: #6b7280; }
+  .thinking .bubble { display: flex; align-items: center; gap: 5px; }
+  .thinking-text { color: var(--muted); font-size: 13px; }
+  .thinking .dot { width: 7px; height: 7px; border-radius: 50%; background: #9aa3b2;
+                   animation: thinking 1.2s infinite ease-in-out; }
+  @keyframes thinking {
+    0%, 80%, 100% { opacity: .25; transform: translateY(0); }
+    40% { opacity: 1; transform: translateY(-2px); }
+  }
+  .chat-form button.clear.clicked { animation: clear-feedback .32s ease; }
+  @keyframes clear-feedback {
+    0% { transform: scale(1); }
+    35% { transform: scale(.9); background: #4b5563; }
+    100% { transform: scale(1); }
+  }
+  .chat-status { min-height: 18px; margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+  .chat-status.show { animation: status-fade 1.6s ease forwards; }
+  @keyframes status-fade {
+    0% { opacity: 0; }
+    15% { opacity: 1; }
+    80% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+</style>
+
+{% if not agent_enabled %}
+  <p class="note">Agent 未启用：请先在 <a href="{{ url_for('assistant.settings') }}">API 设置</a> 填写你的 Key（或让管理员配置服务端默认 Key）。</p>
+{% else %}
+  <div id="chat-log" class="chat-log" data-user="{{ current_user }}"></div>
+  <form id="chat-form" class="chat-form" action="{{ url_for('assistant.ask') }}">
+    <textarea id="chat-input" rows="2" placeholder="例如：2020 年杭州 Java 岗位的平均薪资是多少？"></textarea>
+    <button type="submit" id="chat-send">发送</button>
+    <button type="button" id="chat-clear" class="clear">清空对话</button>
+  </form>
+  <p id="chat-status" class="chat-status" aria-live="polite"></p>
+  <p class="note">回答基于数据库中的真实查询结果。2018/2020 采样范围不同，不可直接推断涨跌；2020 期无技能明细；薪资为折算口径。</p>
+
+  <script src="{{ url_for('static', filename='assets/chat_markdown.js') }}"></script>
+  <script>
+    (function () {
+      const log = document.getElementById('chat-log');
+      const form = document.getElementById('chat-form');
+      const input = document.getElementById('chat-input');
+      const send = document.getElementById('chat-send');
+      const clear = document.getElementById('chat-clear');
+      const status = document.getElementById('chat-status');
+      const storageKey = 'recruit-agent-chat:' + (log.dataset.user || 'anonymous');
+      let messages = [];
+      let history = [];
+
+      function render(role, text) {
+        const row = document.createElement('div');
+        row.className = 'msg ' + role;
+        const bubble = document.createElement('div');
+        bubble.className = 'bubble';
+        if (role === 'assistant' && typeof globalThis.renderChatMarkdown === 'function') {
+          bubble.innerHTML = globalThis.renderChatMarkdown(text);
+        } else {
+          bubble.textContent = text;
+        }
+        row.appendChild(bubble);
+        log.appendChild(row);
+        log.scrollTop = log.scrollHeight;
+      }
+
+      function persist() {
+        try {
+          sessionStorage.setItem(storageKey, JSON.stringify({messages: messages, history: history}));
+        } catch (err) {
+          // 隐私模式或存储配额不足时忽略；当前页面仍可继续对话
+        }
+      }
+
+      function append(role, text) {
+        messages.push({role: role, text: text});
+        render(role, text);
+        persist();
+      }
+
+      function showThinking() {
+        const row = document.createElement('div');
+        row.className = 'msg assistant thinking';
+        row.id = 'chat-thinking';
+        const bubble = document.createElement('div');
+        bubble.className = 'bubble';
+        const label = document.createElement('span');
+        label.className = 'thinking-text';
+        label.textContent = 'Agent 正在思考';
+        bubble.appendChild(label);
+        for (let i = 0; i < 3; i += 1) {
+          const dot = document.createElement('span');
+          dot.className = 'dot';
+          dot.style.animationDelay = (i * 0.2) + 's';
+          bubble.appendChild(dot);
+        }
+        row.appendChild(bubble);
+        log.appendChild(row);
+        log.scrollTop = log.scrollHeight;
+      }
+
+      function hideThinking() {
+        const row = document.getElementById('chat-thinking');
+        if (row) row.remove();
+      }
+
+      function restore() {
+        let saved = null;
+        try {
+          saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
+        } catch (err) {
+          sessionStorage.removeItem(storageKey);
+        }
+        if (!saved) return;
+        if (Array.isArray(saved.messages)) {
+          messages = saved.messages.filter(function (m) {
+            return m && typeof m.text === 'string' && (m.role === 'user' || m.role === 'assistant');
+          });
+          messages.forEach(function (m) { render(m.role, m.text); });
+        }
+        if (Array.isArray(saved.history)) {
+          history = saved.history.slice(-10).filter(function (t) {
+            return t && typeof t.question === 'string' && typeof t.answer === 'string';
+          });
+        }
+      }
+
+      function showStatus(text) {
+        if (!status) return;
+        status.textContent = text;
+        status.classList.remove('show');
+        void status.offsetWidth;
+        status.classList.add('show');
+      }
+
+      function clearChat() {
+        messages = [];
+        history = [];
+        log.replaceChildren();
+        try {
+          sessionStorage.removeItem(storageKey);
+        } catch (err) {
+          // 忽略
+        }
+        if (clear) {
+          clear.classList.remove('clicked');
+          void clear.offsetWidth;
+          clear.classList.add('clicked');
+        }
+        showStatus('对话已清空');
+      }
+
+      if (clear) clear.addEventListener('click', clearChat);
+      restore();
+
+      form.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        const question = input.value.trim();
+        if (!question) return;
+        append('user', question);
+        input.value = '';
+        input.disabled = true;
+        send.disabled = true;
+        if (status) {
+          status.classList.remove('show');
+          status.textContent = '';
+        }
+        showThinking();
+        try {
+          const response = await fetch(form.action, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({question: question, history: history.slice(-10)})
+          });
+          const data = await response.json();
+          if (!response.ok) {
+            append('assistant', data.error || '请求失败');
+            return;
+          }
+          append('assistant', data.answer);
+          history.push({question: question, answer: data.answer});
+          persist();
+        } catch (err) {
+          append('assistant', '网络错误，请稍后重试');
+        } finally {
+          hideThinking();
+          send.disabled = false;
+          input.disabled = false;
+          input.focus();
+        }
+      });
+    })();
+  </script>
+{% endif %}
+{% endblock %}

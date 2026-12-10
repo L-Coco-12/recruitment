@@ -22,6 +22,7 @@ from queries import (
     get_top_cities,
     parse_filters,
     resolve_snapshot,
+    search_jobs,
 )
 
 
@@ -200,6 +201,13 @@ class TestAgainstDatabase(MySQLTestCase):
 
     # ---------------- 技能统计按期隔离（4.2） ----------------
 
+    def test_skill_composite_index_exists(self):
+        """技能页性能：按 (snapshot_id, skill, source_map_id) 的复合索引必须存在。"""
+        with self.conn.cursor() as cur:
+            cur.execute("SHOW INDEX FROM job_skills")
+            names = {row[2] for row in cur.fetchall()}
+        self.assertIn("idx_snapshot_skill_source", names)
+
     def test_skill_top_rules(self):
         """词频 Top-N：全部小写、无停用词、频次降序，含 java（2018 期）。"""
         top = get_skill_top(self.conn, top_n=20, snapshot_id=self.f_2018["snapshot_id"])
@@ -238,6 +246,14 @@ class TestAgainstDatabase(MySQLTestCase):
                 cur.execute("DELETE FROM job_skills WHERE source_map_id = 999001")
         self.conn.commit()
 
+    def test_cooccurrence_accepts_precomputed_top(self):
+        """技能页可复用已查出的 Top 列表，避免共现查询再跑一次慢词频统计。"""
+        sid = self.f_2018["snapshot_id"]
+        top = get_skill_top(self.conn, top_n=6, snapshot_id=sid)
+        co = get_skill_cooccurrence(self.conn, top_n=6, snapshot_id=sid, top=top)
+        self.assertEqual(co["skills"], [t["skill"] for t in top])
+        self.assertEqual(len(co["matrix"]), len(top))
+
     def test_cooccurrence_shape(self):
         """共现矩阵：n×n 对称、对角线为频次（2018 期）。"""
         co = get_skill_cooccurrence(self.conn, top_n=6, snapshot_id=self.f_2018["snapshot_id"])
@@ -271,6 +287,89 @@ class TestAgainstDatabase(MySQLTestCase):
                     (f["snapshot_id"],))
                 total = cur.fetchone()[0]
             self.assertEqual(sum(r["n"] for r in get_province_totals(self.conn, f)), total)
+
+
+class TestSearchJobs(MySQLTestCase):
+    """岗位关键词检索：规格见 delta spec 的“岗位关键词检索”。"""
+
+    def _f(self, label="2018", **extra):
+        f = parse_filters({"snapshot": label, **extra})
+        resolve_snapshot(self.conn, f)
+        return f
+
+    def test_matches_job_name(self):
+        r = search_jobs(self.conn, "Python", self._f())
+        self.assertEqual(r["n"], 1)
+        self.assertAlmostEqual(r["avg_salary"], 10000.0)
+        self.assertAlmostEqual(r["median_salary"], 10000.0)
+        self.assertEqual([s["job_name"] for s in r["samples"]], ["Python"])
+
+    def test_case_insensitive(self):
+        lower = search_jobs(self.conn, "python", self._f())
+        upper = search_jobs(self.conn, "JAVA", self._f())
+        self.assertEqual(lower["n"], 1)
+        self.assertEqual(upper["n"], 1)
+        self.assertEqual(upper["samples"][0]["job_name"], "Java")
+
+    def test_matches_company(self):
+        r = search_jobs(self.conn, "c", self._f())
+        self.assertEqual(r["n"], 1)
+        self.assertEqual(r["samples"][0]["job_name"], "分析师")
+
+    def test_combines_filters(self):
+        self.assertEqual(search_jobs(self.conn, "Java", self._f(city="杭州"))["n"], 1)
+        self.assertEqual(search_jobs(self.conn, "Java", self._f(city="北京"))["n"], 0)
+        self.assertEqual(search_jobs(self.conn, "Python", self._f(edu="本科"))["n"], 1)
+        self.assertEqual(search_jobs(self.conn, "Python", self._f(edu="大专"))["n"], 0)
+
+    def test_snapshot_isolation(self):
+        """2018 有 Python；2020 没有同名岗位，期次过滤失效会把 2018 行带出。"""
+        self.assertEqual(search_jobs(self.conn, "Python", self._f("2018"))["n"], 1)
+        self.assertEqual(search_jobs(self.conn, "Python", self._f("2020"))["n"], 0)
+
+    def test_empty_keyword_rejected(self):
+        for keyword in ("", "   ", None):
+            with self.assertRaises(ValueError):
+                search_jobs(self.conn, keyword, self._f())
+
+    def test_no_match_returns_empty(self):
+        r = search_jobs(self.conn, "golang", self._f())
+        self.assertEqual(r["n"], 0)
+        self.assertIsNone(r["avg_salary"])
+        self.assertIsNone(r["median_salary"])
+        self.assertEqual(r["samples"], [])
+
+    def test_missing_salary_excluded(self):
+        r = search_jobs(self.conn, "分析师", self._f())
+        self.assertEqual(r["n"], 1)
+        self.assertEqual(r["n_salary"], 0)
+        self.assertIsNone(r["avg_salary"])
+        self.assertIsNone(r["median_salary"])
+
+    def test_limit_clamped(self):
+        r = search_jobs(self.conn, "a", self._f(), limit=1)
+        self.assertEqual(r["n"], 2)
+        self.assertEqual(len(r["samples"]), 1)
+        self.assertEqual(len(search_jobs(self.conn, "a", self._f(), limit=0)["samples"]), 1)
+        self.assertEqual(len(search_jobs(self.conn, "a", self._f(), limit=999)["samples"]), 2)
+
+    def test_stats_match_direct_query(self):
+        r = search_jobs(self.conn, "a", self._f())
+        with self.conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*), COUNT(salary_avg), AVG(salary_avg) FROM jobs "
+                "WHERE snapshot_id = %s AND (job_name LIKE %s OR company LIKE %s)",
+                (self._f()["snapshot_id"], "%a%", "%a%"),
+            )
+            n, n_salary, avg = cur.fetchone()
+        self.assertEqual(r["n"], n)
+        self.assertEqual(r["n_salary"], n_salary)
+        self.assertAlmostEqual(r["avg_salary"], float(avg))
+        self.assertAlmostEqual(r["median_salary"], 15000.0)
+
+    def test_wildcard_is_literal(self):
+        """LIKE 通配符必须被转义，关键词按字面量匹配。"""
+        self.assertEqual(search_jobs(self.conn, "%", self._f())["n"], 0)
 
 
 if __name__ == "__main__":

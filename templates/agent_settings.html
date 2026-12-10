@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}API 设置{% endblock %}
+{% block content %}
+<style>
+  .settings-box { max-width: 640px; background: #fff; border: 1px solid var(--border);
+                  border-radius: 10px; padding: 20px 24px; }
+  .settings-box h2 { margin: 0 0 12px; font-size: 18px; }
+  .settings-box label { display: block; margin-bottom: 12px; font-size: 14px; }
+  .settings-box input { width: 100%; margin-top: 6px; padding: 8px 10px;
+                        border: 1px solid var(--border); border-radius: 6px; }
+  .settings-box .actions { display: flex; gap: 10px; margin-top: 8px; }
+  .settings-box button { padding: 8px 18px; border: 0; border-radius: 6px;
+                         background: var(--accent); color: #fff; cursor: pointer; }
+  .settings-box button.danger { background: #b91c1c; }
+  .settings-box .error { color: #d93026; font-size: 13px; margin: 0 0 12px; }
+</style>
+
+<div class="settings-box">
+  <h2>模型 API Key</h2>
+
+  {% if saved %}<p class="note">已保存。后续问答将优先使用你的 Key。</p>{% endif %}
+  {% if cleared %}
+    <p class="note">已清除个人 Key。{% if server_has_key %}将回退服务端默认 Key。{% else %}当前没有可用 Key，问答不可用。{% endif %}</p>
+  {% endif %}
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+  <p class="note">
+    {% if has_user_key %}已保存个人 Key：{{ masked_key }}（留空保持不变）。{% else %}尚未保存个人 Key。{% endif %}
+    服务端默认 Key：{{ '已配置' if server_has_key else '未配置' }}。
+  </p>
+
+  <form method="post">
+    <label>API Key
+      <input type="password" name="api_key" autocomplete="off"
+             placeholder="{{ '留空保持不变' if has_user_key else '请输入你的 API Key' }}">
+    </label>
+    <label>Base URL
+      <input type="text" name="base_url" value="{{ base_url }}">
+    </label>
+    <label>模型名
+      <input type="text" name="model" value="{{ model }}">
+    </label>
+    <div class="actions">
+      <button type="submit" name="action" value="save">保存</button>
+      {% if has_user_key %}<button type="submit" name="action" value="clear" class="danger">清除个人 Key</button>{% endif %}
+    </div>
+  </form>
+
+  <p class="note">Key 仅用于你自己的问答请求，加密存储在数据库中，页面只显示尾号。修改 <code>RECRUIT_SECRET_KEY</code> 会导致已存 Key 无法解密，需要重新填写。</p>
+</div>
+{% endblock %}

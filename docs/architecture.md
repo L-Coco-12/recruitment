@@ -10,7 +10,8 @@ auth.py                账号校验、密码哈希和数据库写入
 captcha.py             MySQL 验证码状态与 SVG 绘制
 db.py                  数据库连接与请求生命周期
 domain.py              在线分析和离线清洗共用的学历、经验档位
-queries.py             带快照约束的查询与统计
+queries.py             带快照约束的查询、统计与岗位关键词检索
+agent/                 只读问答 Agent（工具、循环、模型适配、用户凭据与 CLI）
 charts.py              图表组装
 etl/
   run_etl.py           命令行参数与流程编排
@@ -36,6 +37,10 @@ Blueprint 是 Flask 自带的路由分组机制。认证与分析路由分组后
 ## 统计与事务
 
 页面使用 `get_group_stats(..., include_median=False)`，让 MySQL 直接计算数量和平均数，只返回分组结果。需要中位数的调用继续使用默认接口，读取薪资明细由 pandas 计算；统计口径与快照隔离规则保持一致。
+
+岗位关键词检索 `search_jobs` 与页面筛选共用 `_where()`，期次条件同样强制注入；关键词参数化并转义 LIKE 通配符（`ESCAPE '|'`），按字面量、大小写不敏感匹配岗位名或公司名。关键词去空白后为空时拒绝；样例条数钳制在 1-20，命中数与薪资统计不受 limit 影响。
+
+技能统计利用 `(snapshot_id, skill, source_map_id)` 复合索引；`utf8mb4_unicode_ci` 下直接按 `skill` 分组（大小写已合并），共现按岗位 `GROUP_CONCAT` 后在 Python 两两计数，避免 57 万行自连接。
 
 注册以唯一索引作为最终查重依据，将重复键错误转换成“用户名已被占用”，并发请求也使用同一规则。
 

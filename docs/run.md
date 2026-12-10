@@ -13,7 +13,7 @@
 .venv\Scripts\python.exe -m app init-db
 ```
 
-显式创建 users、captcha_challenges 与分析表，使用 CREATE TABLE IF NOT EXISTS，不清空数据。导入应用模块不再建表。旧单快照表结构的迁移仍参考 docs/etl.md。
+显式创建 users、captcha_challenges、user_agent_settings 与分析表，并为存量 `job_skills` 补 `idx_snapshot_skill_source` 复合索引；使用 CREATE TABLE / ADD INDEX 的幂等判断，不清空数据。导入应用模块不再建表。旧单快照表结构的迁移仍参考 docs/etl.md。
 
 ## 启动
 
@@ -33,6 +33,8 @@
 | `/geo` | 地域 | 城市排行柱状图 + 中国地图热力图 |
 | `/skills` | 技能 | 词云、词频 Top30、共现热力图（当前期次全量口径，不参与城市/经验/学历筛选；无技能数据的期次显示降级提示） |
 | `/company` | 要求·公司 | 学历 / 经验占比环图（公司规模、行业：数据不包含） |
+| `/assistant` | 数据问答（可选） | 自然语言问答；登录用户可见，凭据可来自服务端或用户设置 |
+| `/settings/agent` | API 设置 | 登录用户填写/清除自己的模型 API Key（加密存储，只回显尾号） |
 
 - 顶部筛选条（期次 / 城市 / 经验 / 学历）作用于除技能页外的图表；筛选条件写入 URL，可刷新、可收藏、跨页保持
 - 可用期次为 2018/2020，默认最新登记的 2020；切换后全部统计与页脚标注随之变化，城市选项也随期次取值。旧 `snapshot=2021` 链接回退到 2020，控件和页脚显示实际期次
@@ -49,6 +51,16 @@
 - 会话签名密钥 `RECRUIT_SECRET_KEY` 在 `.env` 里（不配置也能跑：会自动随机生成，重启后旧登录失效）
 
 验证码答案保存在 MySQL 中，5 分钟内有效，刷新撤销旧码，每次提交无论对错都会消费。Cookie 仅保存随机标识。
+
+## 数据问答 Agent（可选）
+
+服务端可在 `.env` 配置 `RECRUIT_AGENT_API_KEY`（可选 `RECRUIT_AGENT_BASE_URL` / `RECRUIT_AGENT_MODEL`）作为默认 Key；登录用户也可以点击右上角“API 设置”，在 `/settings/agent` 填写自己的 Key（加密存储，优先于服务端 Key）。也可以直接使用 CLI：
+
+```bash
+.venv\Scripts\python.exe -X utf8 -m agent "2020 年杭州 Java 岗位平均薪资？"
+```
+
+服务端与用户都没有 Key 时：CLI 输出配置提示并退出；Web 问答页显示配置提示与设置入口，问答接口返回 503；5 个分析页面照常运行。首次使用用户 Key 前执行一次 `python -m app init-db` 创建 `user_agent_settings` 表。配置、示例问题与数据边界见 [agent.md](agent.md)。
 
 架构与连接生命周期见 [architecture.md](architecture.md)，隔离测试库见 [testing.md](testing.md)。
 

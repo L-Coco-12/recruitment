@@ -21,8 +21,8 @@ from queries import (
 bp = Blueprint("dashboard", __name__)
 
 
-def _query(fn, *args):
-    return fn(get_db(), *args)
+def _query(fn, *args, **kwargs):
+    return fn(get_db(), *args, **kwargs)
 
 
 def _group_stats(dimension, filters):
@@ -113,7 +113,7 @@ def geo():
 def skills():
     f = _filters()  # 仅用于导航/页脚传参；技能统计恒为当前期次全量（规格边界）
     top = _query(get_skill_top, 100, f["snapshot_id"])
-    co = _query(get_skill_cooccurrence, 12, f["snapshot_id"])
+    co = _query(get_skill_cooccurrence, 12, f["snapshot_id"], top=top[:12])
     return render_template(
         "skills.html",
         page="skills",

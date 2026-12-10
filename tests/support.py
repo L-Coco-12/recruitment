@@ -33,7 +33,14 @@ def test_db_settings():
 
 def clear_tables(conn):
     with conn.cursor() as cur:
-        for table in ("captcha_challenges", "users", "job_skills", "jobs", "snapshots"):
+        for table in (
+            "captcha_challenges",
+            "user_agent_settings",
+            "users",
+            "job_skills",
+            "jobs",
+            "snapshots",
+        ):
             cur.execute(f"DELETE FROM {table}")
     conn.commit()
 

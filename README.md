@@ -19,6 +19,7 @@
 - **数据管线**：**多期快照共存**（批内幂等；2020 成功导入时原子替换旧 2021）、薪资字符串解析（区间 / 13 薪 / 年薪折算）、城市与学历经验枚举归一、去重（快照内，2018 期实测移除 9,563 条重复岗位）、技能表解码（Java 序列化 blob）、多来源摄入（SQL 暂存表 / CSV 直读）
 - **分析维度**：薪资分布与箱线、城市排行与**省份热力地图**、学历 / 经验要求、**技能词云与共现热力图**（按期隔离统计）
 - **Web 仪表盘**：5 个页面（总览 / 薪资 / 地域 / 技能 / 要求·公司），顶部筛选条（**期次** / 城市 / 经验 / 学历）联动，默认 2020、页脚按期动态标注，筛选状态随 URL 跨页保持
+- **数据问答 Agent（可选）**：只读自然语言问答，复用现有查询口径；回答按 Markdown 结构化渲染；支持 CLI 与 `/assistant` 页面，登录用户可在 `/settings/agent` 自填 Key（加密存储，优先于服务端 Key），未配置任何 Key 时页面提示配置、现有页面照常离线运行
 - **账号体系**：注册 / 登录 / 登出、未登录访问一律拦截并跳回原页、记住我（7 天）、**登录 SVG 验证码**（MySQL 状态，5 分钟有效，一次性消费）
 - **工程化**：OpenSpec 规格驱动开发、**单元测试与隔离的 MySQL 集成测试**、前端 JS 资源本地化（**离线可运行**）
 
@@ -32,6 +33,7 @@
 | 查询 | PyMySQL + 手写 SQL 聚合（中位数等交给 pandas，"SQL 取数 + pandas 算统计"分工） |
 | Web | Flask 3（Jinja 模板服务端渲染） |
 | 图表 | pyecharts（ECharts 配置由 Python 生成，JS 资源本地化到 `static/assets/`） |
+| Agent（可选） | DeepSeek OpenAI-compatible API + `openai` SDK；用户 Key 用 `cryptography` 加密存储；只读工具封装 `queries.py`，模型只负责选工具与组织语言 |
 | 账号 | 手写轻量认证：werkzeug 密码哈希 + Flask 签名 Cookie 会话 + `before_request` 门卫 |
 
 ## 架构
@@ -90,6 +92,8 @@ mysql -h 127.0.0.1 -u recruit -p --default-character-set=utf8mb4 recruitment < d
 
 首次使用没有账号：访问任意页面会跳转登录页，点"去注册"注册一个本地账号即可。
 
+可选：服务端可在 `.env` 配置 `RECRUIT_AGENT_API_KEY` 作为默认 Key；登录用户也可在右上角“API 设置”填写自己的 Key（加密存储）。未配置任何 Key 时问答页会提示配置，现有页面不受影响。配置与示例问题见 [`docs/agent.md`](docs/agent.md)。
+
 详细文档：数据管线见 [`docs/etl.md`](docs/etl.md)，页面与运行说明见 [`docs/run.md`](docs/run.md)。
 
 ## 目录结构
@@ -97,6 +101,7 @@ mysql -h 127.0.0.1 -u recruit -p --default-character-set=utf8mb4 recruitment < d
 ```
 ├── app.py              # 启动与 init-db 入口；导入不连接数据库
 ├── web/                # 应用工厂、认证路由、分析页面与请求上下文
+├── agent/              # 只读数据问答 Agent（可选）：工具层、循环、模型适配与 CLI
 ├── auth.py             # 账号校验、密码哈希、唯一索引查重
 ├── captcha.py          # MySQL 一次性验证码（5 分钟有效）与 SVG
 ├── db.py               # 请求内复用连接、统一关闭；命令行独立连接

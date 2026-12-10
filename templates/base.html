@@ -67,17 +67,18 @@
       {# 导航链接保留筛选参数（含期次）；snapshot_id 是内部维度，不进 URL #}
       {% for k, v in filters.items() if v and k != 'snapshot_id' %}{% set _ = active.update({k: v}) %}{% endfor %}
       <nav>
-        <span class="who">{{ current_user }} <a href="{{ url_for('auth.logout') }}">退出</a></span>
+        <span class="who">{{ current_user }} <a href="{{ url_for('assistant.settings') }}">API 设置</a> <a href="{{ url_for('auth.logout') }}">退出</a></span>
         <a class="{{ 'active' if page == 'index' }}"   href="{{ url_for('dashboard.index',   **active) }}">总览</a>
         <a class="{{ 'active' if page == 'salary' }}"  href="{{ url_for('dashboard.salary',  **active) }}">薪资</a>
         <a class="{{ 'active' if page == 'geo' }}"     href="{{ url_for('dashboard.geo',     **active) }}">地域</a>
         <a class="{{ 'active' if page == 'skills' }}"  href="{{ url_for('dashboard.skills',  **active) }}">技能</a>
         <a class="{{ 'active' if page == 'company' }}" href="{{ url_for('dashboard.company', **active) }}">要求·公司</a>
+        <a class="{{ 'active' if page == 'assistant' }}" href="{{ url_for('assistant.index') }}">问答</a>
       </nav>
     {% endif %}
   </header>
 
-  {% if page not in ('login', 'register') %}
+  {% if page not in ('login', 'register', 'assistant', 'settings') %}
   <form class="filters" method="get">
     <label>期次
       <select name="snapshot">

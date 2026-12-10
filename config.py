@@ -44,6 +44,34 @@ DB = {
 WEB = {"host": "127.0.0.1", "port": 5000}
 WEB_DEBUG = _setting("RECRUIT_DEBUG", "0").lower() in ("1", "true", "yes")
 
+# Agent（可选）：未配置 API key 时整体禁用，现有页面不受影响
+_AGENT_DEFAULTS = {
+    "RECRUIT_AGENT_API_KEY": "",
+    "RECRUIT_AGENT_BASE_URL": "https://api.deepseek.com",
+    "RECRUIT_AGENT_MODEL": "deepseek-chat",
+}
+
+
+def get_agent_config(environ=None):
+    """读取 Agent 配置；environ 用于测试注入，传 None 时按环境变量/.env 解析。"""
+
+    def setting(name):
+        if environ is not None:
+            value = environ.get(name)
+            return _AGENT_DEFAULTS[name] if value is None else value
+        return _setting(name, _AGENT_DEFAULTS[name])
+
+    api_key = (setting("RECRUIT_AGENT_API_KEY") or "").strip()
+    return {
+        "api_key": api_key,
+        "base_url": setting("RECRUIT_AGENT_BASE_URL"),
+        "model": setting("RECRUIT_AGENT_MODEL"),
+        "enabled": bool(api_key),
+    }
+
+
+AGENT = get_agent_config()
+
 # 页脚薪资口径说明（数据来源与时间范围改为按当前期次从 snapshots 表动态读取，见 queries.get_snapshots）
 SALARY_NOTE = "薪资为折算口径：取区间中点；带薪月数（如 13 薪）按月数 ÷ 12 折算为等效月薪"
 

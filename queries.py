@@ -8,6 +8,7 @@
 """
 
 import json
+import statistics
 from pathlib import Path
 
 import pandas as pd
@@ -189,6 +190,71 @@ def get_top_cities(conn, top_n, filters) -> list[dict]:
         ]
 
 
+# ---------------- 岗位关键词检索（agent 工具 / 规格新增） ----------------
+
+def _like_pattern(keyword: str) -> str:
+    """把关键词转成 LIKE 模式，通配符按字面量处理（配合 ESCAPE '|'）。"""
+    escaped = keyword.replace("|", "||").replace("%", "|%").replace("_", "|_")
+    return f"%{escaped}%"
+
+
+def search_jobs(conn, keyword, filters, limit=20) -> dict:
+    """按岗位名/公司关键词检索当前期岗位（大小写不敏感，MySQL 排序规则保证）。
+
+    关键词参数化并转义 LIKE 通配符；filters 必须经 resolve_snapshot 写入
+    snapshot_id（与其它查询一致，期次条件永远注入）。命中统计覆盖全部匹配行，
+    samples 只取前 limit 条（1-20）；薪资缺失行仍计入 n，但不参与薪资统计。
+    """
+    keyword = (keyword or "").strip()
+    if not keyword:
+        raise ValueError("关键词不能为空")
+    limit = max(1, min(int(limit), 20))
+
+    where, params = _where(filters)
+    pattern = _like_pattern(keyword)
+    cond = f"{where} AND (job_name LIKE %s ESCAPE '|' OR company LIKE %s ESCAPE '|')"
+    match_params = [*params, pattern, pattern]
+
+    with conn.cursor() as cur:
+        cur.execute(
+            f"SELECT COUNT(*), COUNT(salary_avg), AVG(salary_avg) FROM jobs {cond}",
+            match_params,
+        )
+        n, n_salary, avg = cur.fetchone()
+        cur.execute(
+            f"SELECT salary_avg FROM jobs {cond} AND salary_avg IS NOT NULL",
+            match_params,
+        )
+        salaries = [float(row[0]) for row in cur.fetchall()]
+        cur.execute(
+            f"SELECT job_name, company, city, salary_avg, edu, exp FROM jobs {cond} "
+            "ORDER BY salary_avg IS NULL, salary_avg DESC, id ASC LIMIT %s",
+            [*match_params, limit],
+        )
+        samples = [
+            {
+                "job_name": job_name,
+                "company": company,
+                "city": city,
+                "salary_avg": float(salary) if salary is not None else None,
+                "edu": edu,
+                "exp": exp,
+            }
+            for job_name, company, city, salary, edu, exp in cur.fetchall()
+        ]
+
+    return {
+        "keyword": keyword,
+        "snapshot_id": filters.get("snapshot_id"),
+        "n": int(n),
+        "n_salary": int(n_salary),
+        "avg_salary": float(avg) if avg is not None else None,
+        "median_salary": float(statistics.median(salaries)) if salaries else None,
+        "limit": limit,
+        "samples": samples,
+    }
+
+
 # ---------------- 技能词频与共现（5.4 / 5.5） ----------------
 
 def get_skill_top(conn, top_n=15, snapshot_id=None) -> list[dict]:
@@ -201,19 +267,21 @@ def get_skill_top(conn, top_n=15, snapshot_id=None) -> list[dict]:
     """
     words = tuple(sorted(STOPWORDS))
     cond = (
-        f"WHERE snapshot_id = %s AND LOWER(skill) NOT IN ({_sql_in(words)})"
+        f"WHERE snapshot_id = %s AND skill NOT IN ({_sql_in(words)})"
         if words else "WHERE snapshot_id = %s"
     )
+    # utf8mb4_unicode_ci 本身大小写不敏感：GROUP BY skill 已合并大小写变体，
+    # 去掉 LOWER() 才能用上 (snapshot_id, skill, source_map_id) 复合索引。
     sql = f"""
-        SELECT LOWER(skill) AS skill, COUNT(DISTINCT source_map_id) AS jobs
+        SELECT skill, COUNT(DISTINCT source_map_id) AS jobs
         FROM job_skills {cond}
-        GROUP BY LOWER(skill)
-        ORDER BY jobs DESC, skill ASC
+        GROUP BY skill
+        ORDER BY jobs DESC, LOWER(skill) ASC
         LIMIT %s
     """
     with conn.cursor() as cur:
         cur.execute(sql, [snapshot_id, *words, top_n])
-        return [{"skill": skill, "n": int(n)} for skill, n in cur.fetchall()]
+        return [{"skill": skill.lower(), "n": int(n)} for skill, n in cur.fetchall()]
 
 
 def build_cooccurrence_matrix(pairs, skills) -> list[list[int]]:
@@ -230,42 +298,45 @@ def build_cooccurrence_matrix(pairs, skills) -> list[list[int]]:
     return matrix
 
 
-def get_skill_cooccurrence(conn, top_n=10, snapshot_id=None) -> dict:
+def get_skill_cooccurrence(conn, top_n=10, snapshot_id=None, top=None) -> dict:
     """Top-N 技能的共现矩阵：统计"同一岗位内"两两同时出现的次数（按期次隔离）。
 
     返回 {"skills": [...], "matrix": [[...]]}；
     对角线补上各技能自身的岗位数，热力图观感更完整。
     自连接必须两侧都限定同一 snapshot_id：join 键 source_map_id 只在
     快照内唯一，不带期次的两期同名 id 会被当成同一岗位凑出假共现。
+    top 可传入已查出的词频列表，避免重复执行慢查询。
     """
-    top = get_skill_top(conn, top_n=top_n, snapshot_id=snapshot_id)
+    if top is None:
+        top = get_skill_top(conn, top_n=top_n, snapshot_id=snapshot_id)
     skills = [t["skill"] for t in top]
     if not skills:
         return {"skills": [], "matrix": []}
 
-    words = tuple(sorted(STOPWORDS))
-    stop_cond = (
-        f"AND LOWER(a.skill) NOT IN ({_sql_in(words)}) "
-        f"AND LOWER(b.skill) NOT IN ({_sql_in(words)})"
-        if words else ""
-    )
+    # 只取 Top 技能的行，按岗位聚合成技能串；两两计数放在 Python。
+    # 这比在 SQL 里自连接 57 万行快得多（实测 17s -> 约 0.6s + Python 计数）。
     ph = _sql_in(skills)
     sql = f"""
-        SELECT LOWER(a.skill) AS s1, LOWER(b.skill) AS s2,
-               COUNT(DISTINCT a.source_map_id) AS c
-        FROM job_skills a
-        JOIN job_skills b
-          ON a.snapshot_id = b.snapshot_id
-         AND a.source_map_id = b.source_map_id
-         AND LOWER(a.skill) < LOWER(b.skill)
-        WHERE a.snapshot_id = %s
-          AND LOWER(a.skill) IN ({ph}) AND LOWER(b.skill) IN ({ph}) {stop_cond}
-        GROUP BY s1, s2
+        SELECT source_map_id, GROUP_CONCAT(DISTINCT skill ORDER BY skill) AS skills
+        FROM job_skills FORCE INDEX (idx_snapshot_skill_source)
+        WHERE snapshot_id = %s AND skill IN ({ph})
+        GROUP BY source_map_id
     """
-    params = [snapshot_id, *skills, *skills, *words, *words]
+    allowed = set(skills)
+    pair_counts = {}
     with conn.cursor() as cur:
-        cur.execute(sql, params)
-        pairs = cur.fetchall()
+        cur.execute(sql, [snapshot_id, *skills])
+        for _, joined in cur.fetchall():
+            values = sorted({
+                part.lower()
+                for part in (joined or "").split(",")
+                if part and part.lower() in allowed
+            })
+            for index, s1 in enumerate(values):
+                for s2 in values[index + 1:]:
+                    key = (s1, s2)
+                    pair_counts[key] = pair_counts.get(key, 0) + 1
+    pairs = [(s1, s2, count) for (s1, s2), count in pair_counts.items()]
 
     matrix = build_cooccurrence_matrix(pairs, skills)
     freq = {t["skill"]: t["n"] for t in top}

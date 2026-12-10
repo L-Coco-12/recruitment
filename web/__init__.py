@@ -15,6 +15,7 @@ def init_database():
     """显式初始化业务表，不删除或重建现有表和数据。"""
     import auth
     import captcha
+    from agent.credentials import ensure_table as ensure_agent_credentials
     from etl.schema import ensure_tables
 
     auth.ensure_users_table()
@@ -22,6 +23,7 @@ def init_database():
     conn = get_connection()
     try:
         ensure_tables(conn)
+        ensure_agent_credentials(conn)
         conn.commit()
     finally:
         conn.close()
@@ -32,6 +34,7 @@ def create_app(test_config=None):
     app.config.from_mapping(
         SECRET_KEY=config.SECRET_KEY,
         DB=dict(config.DB),
+        AGENT=dict(config.AGENT),
         SESSION_COOKIE_SAMESITE=config.SESSION_COOKIE_SAMESITE,
         SESSION_COOKIE_HTTPONLY=config.SESSION_COOKIE_HTTPONLY,
         PERMANENT_SESSION_LIFETIME=timedelta(days=config.REMEMBER_ME_DAYS),
@@ -41,11 +44,13 @@ def create_app(test_config=None):
         app.config.update(test_config)
     app.teardown_appcontext(close_db)
 
+    from web.assistant import bp as assistant_bp
     from web.auth_routes import bp as auth_bp
     from web.dashboard import bp as dashboard_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(dashboard_bp)
+    app.register_blueprint(assistant_bp)
 
     @app.before_request
     def require_login():

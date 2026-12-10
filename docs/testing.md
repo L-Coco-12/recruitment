@@ -12,7 +12,7 @@
 
 ## 启用 MySQL 集成测试
 
-必须使用可丢弃的独立测试库。测试会在每个用例前后清空这个库中的 `users`、`captcha_challenges`、`jobs`、`job_skills`、`snapshots` 五张测试表，并重建固定的小样例；不要向测试库存放需要保留的数据。同一个测试库不要同时运行多套测试。
+必须使用可丢弃的独立测试库。测试会在每个用例前后清空这个库中的 `users`、`captcha_challenges`、`user_agent_settings`、`jobs`、`job_skills`、`snapshots` 六张测试表，并重建固定的小样例；不要向测试库存放需要保留的数据。同一个测试库不要同时运行多套测试。
 
 先用 MySQL 管理员账号执行一次（无需手动建表）：
 

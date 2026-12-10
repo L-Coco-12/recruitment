@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS {TARGET_SKILL_TABLE} (
   skill VARCHAR(64) NOT NULL,
   KEY idx_snapshot (snapshot_id),
   KEY idx_skill (skill),
-  KEY idx_source (snapshot_id, source_map_id)
+  KEY idx_source (snapshot_id, source_map_id),
+  KEY idx_snapshot_skill_source (snapshot_id, skill, source_map_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 """
 
@@ -51,7 +52,24 @@ CREATE TABLE IF NOT EXISTS snapshots (
 
 
 
+def ensure_indexes(conn):
+    """为存量表补齐技能页性能索引（CREATE TABLE IF NOT EXISTS 不会加新索引）。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT COUNT(*) FROM information_schema.statistics "
+            "WHERE table_schema = DATABASE() AND table_name = %s AND index_name = %s",
+            (TARGET_SKILL_TABLE, "idx_snapshot_skill_source"),
+        )
+        if cur.fetchone()[0]:
+            return
+        cur.execute(
+            f"ALTER TABLE {TARGET_SKILL_TABLE} "
+            "ADD INDEX idx_snapshot_skill_source (snapshot_id, skill, source_map_id)"
+        )
+
+
 def ensure_tables(conn):
     with conn.cursor() as cur:
         for ddl in (DDL_SNAPSHOTS, DDL_JOBS, DDL_SKILLS):
             cur.execute(ddl)
+    ensure_indexes(conn)
